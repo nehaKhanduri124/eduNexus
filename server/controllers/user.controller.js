@@ -107,43 +107,111 @@ export const getUserProfile = async (req,res) => {
         })
     }
 }
-export const updateProfile = async (req,res) => {
+export const updateProfile = async (req, res) => {
     try {
-        const userId = req.id;
-        const {name} = req.body;
-        const profilePhoto = req.file;
-
-        const user = await User.findById(userId);
-        if(!user){
-            return res.status(404).json({
-                message:"User not found",
-                success:false
-            }) 
+      const userId = req.id;
+      const { name } = req.body;
+      const profilePhoto = req.file;
+  
+      const user = await User.findById(userId);
+      if (!user) {
+        return res.status(404).json({
+          message: "User not found",
+          success: false,
+        });
+      }
+  
+      const updatedData = { name };
+  
+      // Only update photo if a new one is uploaded
+      if (profilePhoto) {
+        // delete old photo if it exists
+        if (user.photoUrl) {
+          const publicId = user.photoUrl.split("/").pop().split(".")[0];
+          await deleteMediaFromCloudinary(publicId);
         }
-        // extract public id of the old image from the url is it exists;
-        if(user.photoUrl){
-            const publicId = user.photoUrl.split("/").pop().split(".")[0]; // extract public id
-            deleteMediaFromCloudinary(publicId);
-        }
-
+  
         // upload new photo
         const cloudResponse = await uploadMedia(profilePhoto.path);
-        const photoUrl = cloudResponse.secure_url;
+        updatedData.photoUrl = cloudResponse.secure_url;
+      }
+  
+      const updatedUser = await User.findByIdAndUpdate(userId, updatedData, {
+        new: true,
+      }).select("-password");
+  
+      return res.status(200).json({
+        success: true,
+        user: updatedUser,
+        message: "Profile updated successfully.",
+      });
+    } catch (error) {
+        console.error("Update profile error:", error); // ✅ Print complete error object
+        return res.status(500).json({
+          success: false,
+          message: "Failed to update profile",
+        });
+      }
+      
+  };
+  
 
-        const updatedData = {name, photoUrl};
-        const updatedUser = await User.findByIdAndUpdate(userId, updatedData, {new:true}).select("-password");
+// Get all students for admin dashboard
+export const getAllStudents = async (req, res) => {
+    try {
+        const students = await User.find({ role: "student" })
+            .select("-password")
+            .populate({
+                path: "enrolledCourses",
+                select: "courseTitle coursePrice"
+            })
+            .sort({ createdAt: -1 });
+
+        // Calculate additional stats for each student
+        const studentsWithStats = students.map(student => {
+            const totalSpent = student.enrolledCourses.reduce((acc, course) => {
+                return acc + (course.coursePrice || 0);
+            }, 0);
+
+            const lastActive = student.updatedAt || student.createdAt;
+
+            return {
+                _id: student._id,
+                name: student.name,
+                email: student.email,
+                photoUrl: student.photoUrl,
+                enrolledCourses: student.enrolledCourses,
+                totalSpent,
+                lastActive,
+                joinDate: student.createdAt,
+                enrolledCoursesCount: student.enrolledCourses.length,
+                status: student.enrolledCourses.length > 0 ? "active" : "inactive"
+            };
+        });
+
+        // Calculate overall statistics
+        const totalStudents = studentsWithStats.length;
+        const activeStudents = studentsWithStats.filter(s => s.status === "active").length;
+        const totalRevenue = studentsWithStats.reduce((acc, s) => acc + s.totalSpent, 0);
+        const avgCoursesPerStudent = totalStudents > 0 ? 
+            (studentsWithStats.reduce((acc, s) => acc + s.enrolledCoursesCount, 0) / totalStudents).toFixed(1) : 0;
 
         return res.status(200).json({
-            success:true,
-            user:updatedUser,
-            message:"Profile updated successfully."
-        })
+            success: true,
+            students: studentsWithStats,
+            stats: {
+                totalStudents,
+                activeStudents,
+                totalRevenue,
+                avgCoursesPerStudent
+            }
+        });
 
     } catch (error) {
         console.log(error);
         return res.status(500).json({
-            success:false,
-            message:"Failed to update profile"
-        })
+            success: false,
+            message: "Failed to fetch students"
+        });
     }
-}
+};

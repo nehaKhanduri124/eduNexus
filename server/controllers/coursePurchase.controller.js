@@ -1,4 +1,6 @@
 import Stripe from "stripe";
+import mongoose from "mongoose"; // ✅ Proper placement at top
+
 import { Course } from "../models/course.model.js";
 import { CoursePurchase } from "../models/coursePurchase.model.js";
 import { Lecture } from "../models/lecture.model.js";
@@ -6,176 +8,233 @@ import { User } from "../models/user.model.js";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
+// ===============================
+// 1. Create Stripe Checkout Session
+// ===============================
 export const createCheckoutSession = async (req, res) => {
   try {
     const userId = req.id;
     const { courseId } = req.body;
 
+    console.log("REQ.ID:", userId);
+
     const course = await Course.findById(courseId);
     if (!course) return res.status(404).json({ message: "Course not found!" });
 
-    // Create a new course purchase record
+    // ✅ Prevent double purchase
+    const alreadyPurchased = await CoursePurchase.findOne({
+      userId: new mongoose.Types.ObjectId(userId),
+      courseId: new mongoose.Types.ObjectId(courseId),
+      status: "completed"
+    });
+
+    if (alreadyPurchased) {
+      return res.status(400).json({ success: false, message: "Course already purchased." });
+    }
+
+    // Step 1: Create and save purchase record first to get its ID
     const newPurchase = new CoursePurchase({
       courseId,
       userId,
       amount: course.coursePrice,
       status: "pending",
+      paymentId: `temp_${Date.now()}` // Temporary ID to be updated after session creation
     });
+    
+    const savedPurchase = await newPurchase.save();
+    console.log('Created purchase record with ID:', savedPurchase._id);
 
-    // Create a Stripe checkout session
+    // Step 2: Create Stripe session with purchase ID in metadata
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
       line_items: [
         {
           price_data: {
-            currency: "inr",
+            currency: "INR",
             product_data: {
               name: course.courseTitle,
               images: [course.courseThumbnail],
             },
-            unit_amount: course.coursePrice * 100, // Amount in paise (lowest denomination)
+            unit_amount: course.coursePrice * 100,
           },
           quantity: 1,
         },
       ],
       mode: "payment",
-      success_url: `http://localhost:5173/course-progress/${courseId}`, // once payment successful redirect to course progress page
-      cancel_url: `http://localhost:5173/course-detail/${courseId}`,
+      success_url: `http://localhost:3001/course-detail/${courseId}?payment=success`,
+      cancel_url: `http://localhost:3001/course-detail/${courseId}`,
+      client_reference_id: savedPurchase._id.toString(), // Important for webhook
       metadata: {
-        courseId: courseId,
-        userId: userId,
+        courseId,
+        userId,
+        purchaseId: savedPurchase._id.toString() // Additional reference
       },
       shipping_address_collection: {
-        allowed_countries: ["IN"], // Optionally restrict allowed countries
+        allowed_countries: ["US", "GB", "CA", "AU", "SG"],
       },
     });
 
+    // Step 3: Update purchase with actual Stripe session ID
+    savedPurchase.paymentId = session.id;
+    await savedPurchase.save();
+    console.log('Updated purchase with Stripe session ID:', session.id);
+
     if (!session.url) {
-      return res
-        .status(400)
-        .json({ success: false, message: "Error while creating session" });
+      return res.status(400).json({
+        success: false,
+        message: "Error while creating session",
+      });
     }
 
-    // Save the purchase record
-    newPurchase.paymentId = session.id;
     await newPurchase.save();
 
     return res.status(200).json({
       success: true,
-      url: session.url, // Return the Stripe checkout URL
+      url: session.url,
     });
   } catch (error) {
-    console.log(error);
+    console.error(error);
+    res.status(500).json({ success: false, message: "Server error" });
   }
 };
 
+// ===============================
+// 2. Stripe Webhook for Payment Confirmation
+// ===============================
 export const stripeWebhook = async (req, res) => {
+  const sig = req.headers["stripe-signature"];
+  const secret = process.env.WEBHOOK_ENDPOINT_SECRET;
+
   let event;
 
   try {
-    const payloadString = JSON.stringify(req.body, null, 2);
-    const secret = process.env.WEBHOOK_ENDPOINT_SECRET;
-
-    const header = stripe.webhooks.generateTestHeaderString({
-      payload: payloadString,
-      secret,
-    });
-
-    event = stripe.webhooks.constructEvent(payloadString, header, secret);
+    event = stripe.webhooks.constructEvent(req.body, sig, secret);
   } catch (error) {
-    console.error("Webhook error:", error.message);
-    return res.status(400).send(`Webhook error: ${error.message}`);
+    console.error("Webhook signature verification failed:", error.message);
+    return res.status(400).send(`Webhook Error: ${error.message}`);
   }
 
-  // Handle the checkout session completed event
   if (event.type === "checkout.session.completed") {
-    console.log("check session complete is called");
+    console.log("Stripe: checkout.session.completed received");
 
     try {
       const session = event.data.object;
+      const { userId, courseId } = session.metadata;
 
-      const purchase = await CoursePurchase.findOne({
-        paymentId: session.id,
-      }).populate({ path: "courseId" });
+      // Try multiple methods to find the purchase record
+      let purchase;
+      
+      // 1. Try by paymentId (Stripe session ID)
+      if (session.id) {
+        purchase = await CoursePurchase.findOne({ 
+          paymentId: session.id 
+        }).populate("courseId");
+        if (purchase) console.log("Found purchase by paymentId");
+      }
+      
+      // 2. Try by client_reference_id (stored in metadata)
+      if (!purchase && session.client_reference_id) {
+        purchase = await CoursePurchase.findById(session.client_reference_id).populate("courseId");
+        if (purchase) console.log("Found purchase by client_reference_id");
+      }
+      
+      // 3. Try by metadata (fallback)
+      if (!purchase && session.metadata?.purchaseId) {
+        purchase = await CoursePurchase.findById(session.metadata.purchaseId).populate("courseId");
+        if (purchase) console.log("Found purchase by metadata.purchaseId");
+      }
 
       if (!purchase) {
-        return res.status(404).json({ message: "Purchase not found" });
+        console.error("No matching purchase found for:", {
+          sessionId: session.id,
+          clientReferenceId: session.client_reference_id,
+          metadata: session.metadata
+        });
+        return res.status(404).send("Purchase not found");
       }
 
-      if (session.amount_total) {
-        purchase.amount = session.amount_total / 100;
-      }
+      // ✅ Update purchase status
       purchase.status = "completed";
+      purchase.amount = session.amount_total / 100;
+      await purchase.save();
 
-      // Make all lectures visible by setting `isPreviewFree` to true
-      if (purchase.courseId && purchase.courseId.lectures.length > 0) {
+      // ✅ Update lectures (optional)
+      if (purchase.courseId?.lectures?.length) {
         await Lecture.updateMany(
           { _id: { $in: purchase.courseId.lectures } },
           { $set: { isPreviewFree: true } }
         );
       }
 
-      await purchase.save();
+      // ✅ Add course to user
+      await User.findByIdAndUpdate(userId, {
+        $addToSet: { enrolledCourses: courseId },
+      });
 
-      // Update user's enrolledCourses
-      await User.findByIdAndUpdate(
-        purchase.userId,
-        { $addToSet: { enrolledCourses: purchase.courseId._id } }, // Add course ID to enrolledCourses
-        { new: true }
-      );
+      // ✅ Add student to course
+      await Course.findByIdAndUpdate(courseId, {
+        $addToSet: { enrolledStudents: userId },
+      });
 
-      // Update course to add user ID to enrolledStudents
-      await Course.findByIdAndUpdate(
-        purchase.courseId._id,
-        { $addToSet: { enrolledStudents: purchase.userId } }, // Add user ID to enrolledStudents
-        { new: true }
-      );
-    } catch (error) {
-      console.error("Error handling event:", error);
-      return res.status(500).json({ message: "Internal Server Error" });
+      console.log("Purchase completed and DB updated.");
+    } catch (err) {
+      console.error("Error processing webhook event:", err);
+      return res.status(500).send("Server Error");
     }
   }
+
   res.status(200).send();
 };
+
+// ===============================
+// 3. Get Course Detail + Purchase Status
+// ===============================
 export const getCourseDetailWithPurchaseStatus = async (req, res) => {
   try {
     const { courseId } = req.params;
     const userId = req.id;
 
     const course = await Course.findById(courseId)
-      .populate({ path: "creator" })
-      .populate({ path: "lectures" });
+      .populate("creator")
+      .populate("lectures");
 
-    const purchased = await CoursePurchase.findOne({ userId, courseId });
-    console.log(purchased);
+    const purchaseRecord = await CoursePurchase.findOne({
+      userId: new mongoose.Types.ObjectId(userId),
+      courseId: new mongoose.Types.ObjectId(courseId),
+      status: "completed",
+    });
 
     if (!course) {
-      return res.status(404).json({ message: "course not found!" });
+      return res.status(404).json({ message: "Course not found!" });
     }
 
     return res.status(200).json({
       course,
-      purchased: !!purchased, // true if purchased, false otherwise
+      purchased: !!purchaseRecord,
     });
   } catch (error) {
-    console.log(error);
+    console.error(error);
+    return res.status(500).json({ message: "Failed to fetch course details" });
   }
 };
 
-export const getAllPurchasedCourse = async (_, res) => {
+
+// 4. Get All Purchased Courses
+
+export const getAllPurchasedCourse = async (req, res) => {
   try {
-    const purchasedCourse = await CoursePurchase.find({
+    const userId = req.id;
+
+    const purchasedCourses = await CoursePurchase.find({
+      userId,
       status: "completed",
     }).populate("courseId");
-    if (!purchasedCourse) {
-      return res.status(404).json({
-        purchasedCourse: [],
-      });
-    }
+
     return res.status(200).json({
-      purchasedCourse,
+      purchasedCourse: purchasedCourses || [],
     });
   } catch (error) {
-    console.log(error);
+    console.error(error);
+    return res.status(500).json({ message: "Internal server error" });
   }
 };

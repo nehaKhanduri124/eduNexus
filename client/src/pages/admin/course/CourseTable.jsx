@@ -14,6 +14,7 @@ import { useGetCreatorCourseQuery } from "@/features/api/courseApi";
 import { Edit } from "lucide-react";
 import React from "react";
 import { useNavigate } from "react-router-dom";
+import LoadingSpinner from "@/components/LoadingSpinner";
 
 const invoices = [
   {
@@ -64,7 +65,7 @@ const CourseTable = () => {
     const {data, isLoading} = useGetCreatorCourseQuery();
   const navigate = useNavigate();
 
-  if(isLoading) return <h1>Loading...</h1>
+  if(isLoading) return <LoadingSpinner size="large" text="Loading courses..." />
  
   return (
     <div>

@@ -4,7 +4,7 @@ const COURSE_API = "http://localhost:8080/api/v1/course";
 
 export const courseApi = createApi({
   reducerPath: "courseApi",
-  tagTypes: ["Refetch_Creator_Course", "Refetch_Lecture"],
+  tagTypes: ["Refetch_Creator_Course", "Refetch_Lecture", "PublishedCourses"],
   baseQuery: fetchBaseQuery({
     baseUrl: COURSE_API,
     credentials: "include",
@@ -24,10 +24,20 @@ export const courseApi = createApi({
         let queryString = `/search?query=${encodeURIComponent(searchQuery)}`
 
         // append cateogry 
-        if(categories && categories.length > 0) {
-          const categoriesString = categories.map(encodeURIComponent).join(",");
-          queryString += `&categories=${categoriesString}`; 
-        }
+       if (categories) {
+  let categoriesString = "";
+
+  if (Array.isArray(categories)) {
+    categoriesString = categories.map(encodeURIComponent).join(",");
+  } else if (typeof categories === "string") {
+    categoriesString = encodeURIComponent(categories);
+  }
+
+  if (categoriesString.length > 0) {
+    queryString += `&categories=${categoriesString}`;
+  }
+}
+
 
         // Append sortByPrice is available
         if(sortByPrice){
@@ -45,6 +55,9 @@ export const courseApi = createApi({
         url: "/published-courses",
         method: "GET",
       }),
+      providesTags: ["PublishedCourses"],
+      refetchOnMountOrArgChange: 60, // Cache for 60 seconds
+      keepUnusedDataFor: 300,
     }),
     getCreatorCourse: builder.query({
       query: () => ({
@@ -67,13 +80,18 @@ export const courseApi = createApi({
         method: "GET",
       }),
     }),
-    createLecture: builder.mutation({
-      query: ({ lectureTitle, courseId }) => ({
-        url: `/${courseId}/lecture`,
-        method: "POST",
-        body: { lectureTitle },
-      }),
-    }),
+createLecture: builder.mutation({
+  query: ({ courseId, lectureTitle }) => ({
+    url: `/${courseId}/lecture`, 
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: { lectureTitle }, 
+  }),
+}),
+
+
     getCourseLecture: builder.query({
       query: (courseId) => ({
         url: `/${courseId}/lecture`,

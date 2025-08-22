@@ -9,17 +9,26 @@ const isAuthenticated = async (req, res, next) => {
         success: false,
       });
     }
-    const decode = await jwt.verify(token, process.env.SECRET_KEY);
+
+    const decode = jwt.verify(token, process.env.JWT_SECRET);
     if (!decode) {
       return res.status(401).json({
         message: "Invalid token",
         success: false,
       });
     }
-    req.id = decode.userId;
+
+    req.id = decode.id; // store user id in request
     next();
   } catch (error) {
-    console.log(error);
+    console.error("Auth Middleware Error:", error.message);
+    return res.status(401).json({
+      message: "Authentication failed",
+      success: false,
+    });
   }
 };
+
+// Export as both default and named
 export default isAuthenticated;
+export const verifyToken = isAuthenticated;

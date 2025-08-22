@@ -26,11 +26,22 @@ import { Link, useNavigate } from "react-router-dom";
 import { useLogoutUserMutation } from "@/features/api/authApi";
 import { toast } from "sonner";
 import { useSelector } from "react-redux";
+import { useGetUserProfileQuery } from "@/features/api/authApi";
 
 const Navbar = () => {
-  const { user } = useSelector((store) => store.auth);
-  const [logoutUser, { data, isSuccess }] = useLogoutUserMutation();
   const navigate = useNavigate();
+  // Use the query hook to ensure fresh data
+  const { data: userData } = useGetUserProfileQuery();
+  const { user } = useSelector((store) => ({
+    ...store.auth,
+    // Override with fresh data if available
+    user: userData?.user || store.auth.user
+  }));
+
+  // Debug: Log user data
+  console.log('Navbar - User data:', user);
+  console.log('Is user authenticated?', !!user);
+  const [logoutUser, { data, isSuccess }] = useLogoutUserMutation();
   const logoutHandler = async () => {
     await logoutUser();
   };
@@ -45,24 +56,24 @@ const Navbar = () => {
   return (
     <div className="h-16 dark:bg-[#020817] bg-white border-b dark:border-b-gray-800 border-b-gray-200 fixed top-0 left-0 right-0 duration-300 z-10">
       {/* Desktop */}
-      <div className="max-w-7xl mx-auto hidden md:flex justify-between items-center gap-10 h-full">
+      <div className="w-full px-6 hidden md:flex justify-between items-center h-full">
         <div className="flex items-center gap-2">
           <School size={"30"} />
           <Link to="/">
             <h1 className="hidden md:block font-extrabold text-2xl">
-              E-Learning
+              EduNexus
             </h1>
           </Link>
         </div>
         {/* User icons and dark mode icon  */}
-        <div className="flex items-center gap-8">
+        <div className="flex items-center gap-4">
           {user ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Avatar>
                   <AvatarImage
                     src={user?.photoUrl || "https://github.com/shadcn.png"}
-                    alt="@shadcn"
+                    alt="@shadcn2"
                   />
                   <AvatarFallback>CN</AvatarFallback>
                 </Avatar>
@@ -71,8 +82,13 @@ const Navbar = () => {
                 <DropdownMenuLabel>My Account</DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
+                  {user?.role !== "instructor" && user?.role !== "admin" && (
+                    <DropdownMenuItem>
+                      <Link to="my-learning">My learning</Link>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem>
-                    <Link to="my-learning">My learning</Link>
+                    <Link to="certificates">My Certificates</Link>
                   </DropdownMenuItem>
                   <DropdownMenuItem>
                     {" "}
@@ -82,7 +98,7 @@ const Navbar = () => {
                     Log out
                   </DropdownMenuItem>
                 </DropdownMenuGroup>
-                {user?.role === "instructor" && (
+                {(user?.role === "instructor" || user?.role === "admin") && (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem><Link to="/admin/dashboard">Dashboard</Link></DropdownMenuItem>
@@ -133,11 +149,14 @@ const MobileNavbar = ({user}) => {
         </SheetHeader>
         <Separator className="mr-2" />
         <nav className="flex flex-col space-y-4">
-          <Link to="/my-learning">My Learning</Link>
+          {user?.role !== "instructor" && user?.role !== "admin" && (
+            <Link to="/my-learning">My Learning</Link>
+          )}
+          <Link to="/certificates">My Certificates</Link>
           <Link to="/profile">Edit Profile</Link>
           <p>Log out</p>
         </nav>
-        {user?.role === "instructor" && (
+        {(user?.role === "instructor" || user?.role === "admin") && (
           <SheetFooter>
             <SheetClose asChild>
               <Button type="submit" onClick={()=> navigate("/admin/dashboard")}>Dashboard</Button>

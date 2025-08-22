@@ -14,20 +14,22 @@ import { useEditLectureMutation, useGetLectureByIdQuery, useRemoveLectureMutatio
 import axios from "axios";
 import { Loader2 } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
 
-const MEDIA_API = "http://localhost:8080/api/v1/media";
+const MEDIA_API = "http://localhost:3000/api/v1/media";
 
 const LectureTab = () => {
   const [lectureTitle, setLectureTitle] = useState("");
-  const [uploadVideInfo, setUploadVideoInfo] = useState(null);
+  const [uploadVideoInfo, setUploadVideoInfo] = useState(null);
   const [isFree, setIsFree] = useState(false);
   const [mediaProgress, setMediaProgress] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [btnDisable, setBtnDisable] = useState(true);
   const params = useParams();
+
   const { courseId, lectureId } = params;
+  const navigate = useNavigate();
 
   const {data:lectureData} = useGetLectureByIdQuery(lectureId);
   const lecture = lectureData?.lecture;
@@ -40,48 +42,75 @@ const LectureTab = () => {
     }
   },[lecture])
 
-  const [edtiLecture, { data, isLoading, error, isSuccess }] =
+  const [editLecture, { data, isLoading, error, isSuccess }] =
     useEditLectureMutation();
     const [removeLecture,{data:removeData, isLoading:removeLoading, isSuccess:removeSuccess}] = useRemoveLectureMutation();
 
   const fileChangeHandler = async (e) => {
     const file = e.target.files[0];
-    if (file) {
-      const formData = new FormData();
-      formData.append("file", file);
-      setMediaProgress(true);
-      try {
-        const res = await axios.post(`${MEDIA_API}/upload-video`, formData, {
-          onUploadProgress: ({ loaded, total }) => {
-            setUploadProgress(Math.round((loaded * 100) / total));
-          },
-        });
+    
+    if (!file) {
+      toast.error("No file selected");
+      return;
+    }
 
-        if (res.data.success) {
-          console.log(res);
-          setUploadVideoInfo({
-            videoUrl: res.data.data.url,
-            publicId: res.data.data.public_id,
-          });
-          setBtnDisable(false);
-          toast.success(res.data.message);
-        }
-      } catch (error) {
-        console.log(error);
-        toast.error("video upload failed");
-      } finally {
-        setMediaProgress(false);
+    // Validate file type
+    const validTypes = ['video/mp4', 'video/quicktime', 'video/x-msvideo', 'video/x-matroska', 'video/webm'];
+    if (!validTypes.includes(file.type)) {
+      toast.error("Invalid file type. Please upload a video file (MP4, MOV, AVI, MKV, or WebM)");
+      return;
+    }
+
+    // Validate file size (100MB limit)
+    const maxSize = 100 * 1024 * 1024; // 100MB in bytes
+    if (file.size > maxSize) {
+      toast.error("File is too large. Maximum size is 100MB");
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+    setMediaProgress(true);
+    setBtnDisable(true);
+
+    try {
+      const res = await axios.post(`${MEDIA_API}/upload-video`, formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+        onUploadProgress: ({ loaded, total }) => {
+          setUploadProgress(Math.round((loaded * 100) / total));
+        },
+      });
+
+      if (res.data?.success) {
+        setUploadVideoInfo({
+          videoUrl: res.data.url || res.data.secure_url,
+          publicId: res.data.publicId || res.data.public_id,
+        });
+        setBtnDisable(false);
+        toast.success("Video uploaded successfully!");
+      } else {
+        throw new Error(res.data?.message || "Upload failed");
       }
+    } catch (error) {
+      console.error("Upload Error:", error);
+      const errorMessage = error.response?.data?.message || 
+                         error.message || 
+                         "Failed to upload video. Please try again.";
+      toast.error(errorMessage);
+    } finally {
+      setMediaProgress(false);
     }
   };
 
   const editLectureHandler = async () => {
-    console.log({ lectureTitle, uploadVideInfo, isFree, courseId, lectureId });
+    console.log({ lectureTitle, uploadVideoInfo, isFree, courseId, lectureId });
 
-    await edtiLecture({
+    await editLecture({
       lectureTitle,
-      videoInfo:uploadVideInfo,
-      isPreviewFree:isFree,
+      videoInfo: uploadVideoInfo,
+      isPreviewFree: isFree,
       courseId,
       lectureId,
     });
@@ -92,13 +121,19 @@ const LectureTab = () => {
   }
 
   useEffect(() => {
-    if (isSuccess) {
-      toast.success(data.message);
-    }
-    if (error) {
-      toast.error(error.data.message);
-    }
-  }, [isSuccess, error]);
+  if (isSuccess) {
+    toast.success(data.message || "Lecture updated successfully!");
+
+    setTimeout(() => {
+      navigate(`/admin/course/${courseId}/lecture`);
+    }, 1500); // ⏳ wait 1.5 seconds before redirect
+  }
+
+  if (error) {
+    toast.error(error?.data?.message || "Something went wrong");
+  }
+}, [isSuccess, error, data, courseId, navigate]);
+
 
   useEffect(()=>{
     if(removeSuccess){

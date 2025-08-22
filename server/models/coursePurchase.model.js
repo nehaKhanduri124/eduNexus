@@ -21,7 +21,7 @@ const coursePurchaseSchema = new mongoose.Schema({
     },
     paymentId:{
         type:String,
-        required:true
+        required:false //changed by me , perviously -true
     }
 
 },{timestamps:true});
